@@ -1,6 +1,6 @@
-VALIDATION - 2026-12-18, runtime changed on 2026-12-19
+VALIDATION - 2026-12-18, runtime changed and retested on 2026-12-19
 
-CHANGED AFTER THE DEVICE TESTS BELOW (2026-12-19) - NOT YET TESTED ON A DEVICE
+RUNTIME CHANGED ON 2026-12-19 (commit 21f226d)
 - Worker: captures only while a Screen remote signals activity; otherwise writes
   an IDLE status line with the input desktop name and keeps no image.
 - Single JPEG and status file; the legacy PNG/status pair is gone and the broker
@@ -11,8 +11,9 @@ CHANGED AFTER THE DEVICE TESTS BELOW (2026-12-19) - NOT YET TESTED ON A DEVICE
 - Lua adapter: understands the IDLE status; on the sign-in screen it signals
   activity and waits for the first image instead of calling the stock capture.
 - Setup.ps1: directories are created with their final permissions in one step.
-Checked for these changes (2026-12-19, Windows 11 build 26300, Windows
-PowerShell 5.1, files in a temporary directory, nothing installed):
+
+Checked without installing (2026-12-19, Windows 11 build 26300, Windows
+PowerShell 5.1, files in a temporary directory):
 - Build.ps1: x64 compilation and synthetic self-test pass.
 - Test.ps1: whole fixture suite passes (its junction cleanup now also works
   under Windows PowerShell 5.1); 16 Lua routing tests pass (Lupa runner).
@@ -20,10 +21,39 @@ PowerShell 5.1, files in a temporary directory, nothing installed):
   scaled 3840x2160 display; no image saved.
 - New-PrivateDirectory (Setup.ps1): owner Administrators, inheritance blocked,
   only SYSTEM/Administrators/reader entries, existing directory refused.
-Not checked: the worker and broker as SYSTEM, the Screen remote end to end, the
-sign-in screen, Setup.ps1 as a whole.
+
+Checked on two installed devices (2026-12-19, Windows 11 26H2 build 26300.10251,
+Unified Remote Server 3.13.0.2501, Setup.ps1 -Action Install
+-EnableSecureDesktopCapture -ReaderSid <signed-in user>). The client was a
+script speaking the server's web-client protocol (port 9510: connect, handshake,
+load Unified.Screen, run "update", read the events); it reports control ids,
+sizes and image types and saves no image.
+Device A - handheld, 3840x2160 display scaled, user signed in (no sign-in screen
+available on that device):
+- Setup.ps1 as a whole: self-test, task created and running, broker in session
+  0 and worker in the console session as SYSTEM, status IDLE desktop=Default.
+- Screen remote after the adapter is installed and the server restarted: "update"
+  still returns the stock capture (control "back" 3840x2160, JPEG). The normal
+  path is unchanged.
+- Activity signal written by hand for 16 s: status OK with a 3840x2160 JPEG;
+  8 s after the signal stops: status IDLE and the image file is gone.
+Device B - desktop PC, 1920x1080, restarted, nobody signed in (real sign-in
+screen, input desktop Winlogon, no user-session server process):
+- An earlier prototype of this example was removed first and the stock
+  remote.lua restored (hash equal to the original), then Setup.ps1 installed.
+- Idle before any client: status IDLE desktop=Winlogon, no image file.
+- 300 "update" requests in 31 s: 298 answers carry control "back" 0,0,1920,1080
+  with a JPEG of about 130 kB and a "cursor" control; the first 2 answers are
+  empty ("back" 0,0,0,0) while the worker wakes up. Status during the load:
+  OK desktop=Winlogon image=1920x1080.
+- 10 s after the last request: status IDLE, image file removed.
+- Requests more than 8 s apart each get an empty first answer, as designed: a
+  real client polls continuously.
+Not checked with this version: a phone client (the checks above use the web
+protocol), the transition sign-in screen -> desktop while a client is connected,
+input gestures on the sign-in screen, uninstall on device B, multi-monitor.
 Everything under "User-reported" describes the previous source version
-(commit 5861c4e) and must be repeated with this one.
+(commit 5861c4e).
 
 User-reported, not an automated human approval:
 - Windows 11 26H2 build 26300.10251, Unified Remote Server 3.13.0.2501, iPhone.
@@ -46,7 +76,6 @@ Observed package checks:
   image, native failure fallback, idle helper on both desktops, idle helper with
   native failure, stale idle status, missing native monitor enumeration.
   These mock libs.*; they do not prove end-to-end client or Windows behavior.
-- The deployed prototype still runs the previous source version (5861c4e).
 
 Earlier on-device protocol checks decoded native and SYSTEM 1920x1080 images.
 The latest local HTTP probe was incomplete (connection reset/no action response).
