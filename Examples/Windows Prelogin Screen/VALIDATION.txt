@@ -1,4 +1,29 @@
-VALIDATION - 2026-12-18
+VALIDATION - 2026-12-18, runtime changed on 2026-12-19
+
+CHANGED AFTER THE DEVICE TESTS BELOW (2026-12-19) - NOT YET TESTED ON A DEVICE
+- Worker: captures only while a Screen remote signals activity; otherwise writes
+  an IDLE status line with the input desktop name and keeps no image.
+- Single JPEG and status file; the legacy PNG/status pair is gone and the broker
+  watches the worker's status file instead.
+- Bitmap deselected from its device context before GDI+ reads it.
+- JPEG replacement is retried, then skipped, instead of erasing the image.
+- Worker declares itself DPI aware.
+- Lua adapter: understands the IDLE status; on the sign-in screen it signals
+  activity and waits for the first image instead of calling the stock capture.
+- Setup.ps1: directories are created with their final permissions in one step.
+Checked for these changes (2026-12-19, Windows 11 build 26300, Windows
+PowerShell 5.1, files in a temporary directory, nothing installed):
+- Build.ps1: x64 compilation and synthetic self-test pass.
+- Test.ps1: whole fixture suite passes (its junction cleanup now also works
+  under Windows PowerShell 5.1); 16 Lua routing tests pass (Lupa runner).
+- --probe in the signed-in console session reports the physical size of a
+  scaled 3840x2160 display; no image saved.
+- New-PrivateDirectory (Setup.ps1): owner Administrators, inheritance blocked,
+  only SYSTEM/Administrators/reader entries, existing directory refused.
+Not checked: the worker and broker as SYSTEM, the Screen remote end to end, the
+sign-in screen, Setup.ps1 as a whole.
+Everything under "User-reported" describes the previous source version
+(commit 5861c4e) and must be repeated with this one.
 
 User-reported, not an automated human approval:
 - Windows 11 26H2 build 26300.10251, Unified Remote Server 3.13.0.2501, iPhone.
@@ -9,18 +34,19 @@ User-reported, not an automated human approval:
 
 Observed package checks:
 - C# x64 compilation using Windows .NET Framework compiler.
-- Synthetic GDI copy, x64 structures, PNG/JPEG memory roundtrips.
+- Synthetic GDI copy, x64 structures, bitmap conversion, JPEG memory roundtrip.
 - Non-SYSTEM --broker and --worker calls reject their execution context.
 - PowerShell package scripts parse; fixture install expands the data path.
 - Reinstall, changed stock script, later edits and corrupt backups are refused.
 - Original Screen bytes are restored exactly; repeated restore is harmless.
 - Ownership marker accepted; internal/ancestor junctions rejected.
-- Twelve synthetic Lua routing tests pass under Lua 5.1 (Lupa 2.9 runner):
+- Sixteen synthetic Lua routing tests pass (Lupa runner):
   normal native path, secure JPEG/cursor, unchanged/changed frames, unlock route,
   refocus, timestamp units, stale/future/malformed/oversized/missing metadata or
-  image, native failure fallback, missing native monitor enumeration.
+  image, native failure fallback, idle helper on both desktops, idle helper with
+  native failure, stale idle status, missing native monitor enumeration.
   These mock libs.*; they do not prove end-to-end client or Windows behavior.
-- C# and Lua sources match those of the deployed prototype; runtime not replaced.
+- The deployed prototype still runs the previous source version (5861c4e).
 
 Earlier on-device protocol checks decoded native and SYSTEM 1920x1080 images.
 The latest local HTTP probe was incomplete (connection reset/no action response).

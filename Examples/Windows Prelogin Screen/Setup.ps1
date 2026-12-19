@@ -17,7 +17,10 @@ $target = Join-Path $programData 'Unified Remote\Remotes\Bundled\Unified\Main\Sc
 $taskName = 'Unified Remote Prelogin Bridge'
 $exe = Join-Path $code 'Bridge.exe'
 foreach ($path in @($code, $data, $target)) { Assert-PlainPath $path }
-function Set-PrivateDirectory([string]$Path, [string]$Sid, [bool]$SignalDirectory) {
+# The directory is created together with its final permissions: there is no moment
+# when another account could write into it before it is protected.
+function New-PrivateDirectory([string]$Path, [string]$Sid, [bool]$SignalDirectory) {
+    if (Test-Path -LiteralPath $Path) { throw 'Directory already exists; refusing to reuse it.' }
     $acl = [Security.AccessControl.DirectorySecurity]::new()
     $acl.SetAccessRuleProtection($true, $false)
     foreach ($trusted in @('S-1-5-18','S-1-5-32-544')) {
@@ -31,7 +34,19 @@ function Set-PrivateDirectory([string]$Path, [string]$Sid, [bool]$SignalDirector
             [Security.Principal.SecurityIdentifier]::new($Sid), $rights, 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
     }
     $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    if ($PSVersionTable.PSEdition -eq 'Core') { $null = [IO.FileSystemAclExtensions]::CreateDirectory($acl, $Path) }
+    else { $null = [IO.Directory]::CreateDirectory($Path, $acl) }
+    # Creation succeeds silently on a directory that appeared in the meantime: accept only our own.
+    Assert-PlainPath $Path
+    $actual = Get-Acl -LiteralPath $Path
+    $expected = @('S-1-5-18','S-1-5-32-544',$Sid)
+    $foreign = @($actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+        Where-Object { $_.IdentityReference.Value -notin $expected })
+    if ($actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544' -or
+        -not $actual.AreAccessRulesProtected -or $foreign.Count -or
+        @(Get-ChildItem -LiteralPath $Path -Force).Count) {
+        throw 'Directory was not created with the expected owner and permissions.'
+    }
 }
 function Get-BridgeTask {
     # An elevated enumeration must succeed; absence must not mask access errors.
@@ -87,15 +102,12 @@ $created = [Collections.Generic.List[string]]::new()
 $registered = $false
 try {
     foreach ($path in @($code,$data)) {
-        $null = New-Item -ItemType Directory -Path $path
-        Assert-PlainPath $path
-        Set-PrivateDirectory $path $ReaderSid $false
+        New-PrivateDirectory $path $ReaderSid $false
         'WindowsPreloginScreenExample-v1' | Set-Content -LiteralPath (Join-Path $path 'bridge-owned.txt') -Encoding ASCII
         $created.Add($path)
     }
     $viewer = Join-Path $data 'viewer'
-    $null = New-Item -ItemType Directory -Path $viewer
-    Set-PrivateDirectory $viewer $ReaderSid $true
+    New-PrivateDirectory $viewer $ReaderSid $true
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Bridge.cs') -Destination (Join-Path $code 'Bridge.cs')
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     & $compiler /nologo /target:exe /platform:x64 /debug- /r:System.Drawing.dll "/out:$exe" (Join-Path $code 'Bridge.cs')

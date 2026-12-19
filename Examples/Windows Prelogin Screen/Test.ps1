@@ -71,7 +71,7 @@ try {
     try {
         Must-Reject { Assert-OwnedTree $fresh } 'Cleanup rejects an internal junction'
         Must-Reject { Assert-PlainPath (Join-Path $junction 'child') } 'Deployment rejects an ancestor junction'
-    } finally { Remove-Item -LiteralPath $junction -Force }
+    } finally { [IO.Directory]::Delete($junction) }   # removes the link only; Remove-Item fails on a junction in Windows PowerShell 5.1
     if ($LuaCommand) {
         & $LuaCommand (Join-Path $PSScriptRoot 'Test-Adapter.lua') $template
         if ($LASTEXITCODE -ne 0) { throw 'Lua routing tests failed.' }

@@ -22,13 +22,20 @@ local function info(force)
     local desktop=string.match(text," desktop=(%S+)");
     local key=string.match(text," key=(%x+)");
     local cx,cy=string.match(text," cursor=(%-?%d+),(%-?%d+)");
-    if not stamp or math.abs(t-stamp)>5000 or not w or not h or not key or #key~=64 then return nil; end
+    if not stamp or math.abs(t-stamp)>5000 then return nil; end
+    -- The helper captures only while a viewer signals. Idle, it reports the input
+    -- desktop without any image: enough to know when to ask for images.
+    if desktop and string.find(text," IDLE ",1,true) then
+        cached={desktop=desktop,ready=false};
+        return cached;
+    end
+    if not w or not h or not key or #key~=64 then return nil; end
     if not string.find(text," OK ",1,true) then return nil; end
     w,h=tonumber(w),tonumber(h);
     if w<1 or h<1 or w*h>16000000 then return nil; end
     local path=fs.combine(root,"frame-native.jpg");
     if not fs.exists(path) then return nil; end
-    cached={w=w,h=h,desktop=desktop,key=key,cx=tonumber(cx),cy=tonumber(cy),path=path};
+    cached={w=w,h=h,desktop=desktop,key=key,cx=tonumber(cx),cy=tonumber(cy),path=path,ready=true};
     return cached;
 end
 local function wake()
@@ -46,7 +53,7 @@ local function cursor(monitor,frame,bridge)
 end
 local function publish_bridge(frame,update,monitor)
     wake();
-    if not frame then return false; end
+    if not frame or not frame.ready then return false; end
     local changed=not (update==true or update==1) or frame.key~=last_key or last_route~="system";
     local payload={id="back",x=0,y=0,w=frame.w,h=frame.h};
     if changed then payload.image=frame.path; end
@@ -71,7 +78,14 @@ events.focus=function()
 end;
 actions.update=function(x,y,w,h,update,monitor)
     local frame=info(false);
-    if frame and frame.desktop=="Winlogon" and publish_bridge(frame,update,monitor) then return; end
+    if frame and frame.desktop=="Winlogon" then
+        if publish_bridge(frame,update,monitor) then return; end
+        if not frame.ready then
+            -- The helper has just been asked for images; the next request shows one.
+            server.update({id="back",x=0,y=0,w=0,h=0});
+            return;
+        end
+    end
     local force_update=update;
     if last_route~="native" then force_update=false; end
     local ok,res=pcall(screen.capture,x,y,w,h,force_update,monitor);
@@ -89,12 +103,12 @@ end;
 -- Diagnostic actions have no input side effects and are not added to the native UI.
 actions.probe=function() actions.update(0,0,400,300,false,0); end;
 actions.probe_bridge=function()
-    assert(publish_bridge(info(true),false,0),"SYSTEM frame unavailable");
+    assert(publish_bridge(info(true),false,0),"SYSTEM frame unavailable (the helper needs a moment after the first request)");
 end;
 actions.probe_info=function()
     local ok,text=pcall(fs.read,fs.combine(root,"native-status.txt"));
     local stamp=ok and tonumber(string.match(text,"^(%d+) ")) or nil;
     local frame=info(true);
-    print("Native Screen diagnostics: lua_time=" .. tostring(now()) .. "; frame_time=" .. tostring(stamp) .. "; parsed=" .. tostring(frame~=nil));
-    server.update({id="backend_info",text=frame and "SYSTEM metadata valid" or "SYSTEM metadata unavailable"});
+    print("Native Screen diagnostics: lua_time=" .. tostring(now()) .. "; frame_time=" .. tostring(stamp) .. "; parsed=" .. tostring(frame~=nil and frame.ready==true));
+    server.update({id="backend_info",text=frame and (frame.ready and "SYSTEM metadata valid" or "SYSTEM helper idle") or "SYSTEM metadata unavailable"});
 end;

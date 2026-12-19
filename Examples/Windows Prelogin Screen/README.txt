@@ -34,8 +34,10 @@ Test.ps1                  Compile and exercise file/privilege guards in fixtures
 Test-Adapter.lua          Synthetic Lua routing tests, using mocked server APIs.
 VALIDATION.txt            Reported device tests and separately observed tests.
 
-The C# and Lua are the same source versions used by the reported working local
-installation. Setup/rollback packaging is new; its limitations are separate.
+The C# and Lua were changed after the reported working local installation
+(capture on demand only, single JPEG/status pair, see VALIDATION.txt); the
+changed runtime has not been tested on a device yet. Setup/rollback packaging
+is new; its limitations are separate.
 No binaries, screen images, machine logs, credentials or exported tasks are
 included. The stock Main/Screen metadata and layout are not replaced.
 
@@ -57,7 +59,7 @@ The optional Lua test command must accept script and template path arguments.
 Lua 5.1+ is sufficient; it is not installed or downloaded by these scripts.
 Omitting -LuaCommand explicitly skips routing tests rather than claiming a pass.
 The synthetic GDI test needs an available Windows display context; it copies a
-generated pixel in memory and encodes PNG/JPEG, without saving a screenshot.
+generated pixel in memory and encodes a JPEG, without saving a screenshot.
 
 INSTALLATION - REVIEW FIRST, NOT A PRODUCTION-READY INSTALLER
 
@@ -88,8 +90,9 @@ adapter, renders its data path, and registers/starts a SYSTEM startup task:
     Account: LocalSystem; startup trigger; highest run level; IgnoreNew
     No execution time limit; restart up to three times, one minute apart
 
-Code and data directories allow SYSTEM/Administrators full control and the
-selected reader read/execute only. The reader can modify the viewer subdirectory
+Code and data directories are created with their final permissions in one
+step: SYSTEM/Administrators full control and the selected reader read/execute
+only. The reader can modify the viewer subdirectory
 solely to signal activity. That file's content is never executed or interpreted
 as a path. Ownership markers and adapter fingerprints are retained for rollback.
 
@@ -98,7 +101,10 @@ VERIFY WITHOUT REBOOTING
 Inspect the startup task and broker/worker processes in an elevated session.
 The broker should be in session 0 and the worker in the active physical console
 session. ProgramData/UnifiedRemotePreloginBridge/native-status.txt should be
-recent and contain OK plus desktop, dimensions, timestamp and JPEG digest.
+recent. While no Screen remote needs the companion it contains IDLE plus the
+input desktop name, and no image file exists. While one does (sign-in screen,
+or stock capture failure) it contains OK plus desktop, dimensions, timestamp and
+JPEG digest.
 Open the existing Screen remote and test its native keyboard/mouse UI.
 Then, when safe, test locking/unlocking and a real restart before first sign-in.
 Keep another recovery path available during experiments; do not interrupt work
@@ -124,17 +130,23 @@ SYSTEM broker in session 0
   -> CreateProcessAsUser, winsta0\default, suspended worker
   -> assign KILL_ON_JOB_CLOSE job, resume, supervise session/health
   -> fresh capture thread: OpenInputDesktop, SetThreadDesktop
-  -> GDI DISPLAY DC, BitBlt, JPEG plus legacy health PNG/status
+  -> GDI DISPLAY DC, BitBlt, one JPEG and one status file
   -> protected frame/descriptor files -> Screen Lua -> native client protocol
 
 There is no Winlogon injection/token theft, SwitchDesktop call, extra driver,
 added network listener, keyboard logger or credential storage in the companion.
 This uses GDI, not Desktop Duplication or Windows Graphics Capture.
-The legacy PNG/status pair remains because the tested broker uses it for health.
+The broker restarts a worker whose status file stops being refreshed.
 
-The worker targets four captures/second while the activity file is recent and
-one/second otherwise. It continues capturing while idle; this is not a promise
-of four displayed frames/second or of native-like latency. Lua validates metadata
+The worker captures only while the activity file is recent (written by the
+Screen remote when Windows is on the sign-in screen or when the stock capture
+fails), targeting four captures/second. Otherwise it captures nothing, removes
+the last image and only reports which desktop has the input, four times per
+second. The first image therefore arrives a moment after the first request.
+This is not a promise of four displayed frames/second or of native-like latency.
+The worker declares itself DPI aware so that sizes are physical pixels. A JPEG
+that cannot be replaced because a reader holds it is retried, then skipped for
+that round; the previous image and status stay in place. Lua validates metadata
 age within five seconds, dimensions, digest shape and image existence. It accepts
 seconds or milliseconds timestamps. A route change requests a full native frame.
 Freshness rejection does not guarantee immediate removal of an old client image.
@@ -147,8 +159,9 @@ Remote authorization must therefore be reviewed as part of the feature, not
 inferred from a successful capture. This example relies on existing Unified
 Remote authorization and has no independent client authorization policy.
 
-Images are plaintext files protected by ACLs. There is no intentional history,
-but the latest frame may remain after a crash/forced termination. It can contain
+Images are plaintext files protected by ACLs. There is no intentional history
+and no image is kept while no viewer is signalling, but the latest frame may
+remain after a crash/forced termination. It can contain
 sensitive visible information even though keystrokes are not logged.
 Image and descriptor are replaced separately, not as one transaction; the Lua
 reader checks digest shape but does not verify the JPEG bytes against that digest.

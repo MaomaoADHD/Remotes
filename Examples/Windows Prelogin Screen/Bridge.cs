@@ -23,6 +23,7 @@ internal static class Bridge {
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr d);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool GetUserObjectInformation(IntPtr h,int index,StringBuilder text,uint size,out uint needed);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X,Y; }
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     [DllImport("gdi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateDC(string driver,string device,string output,IntPtr mode);
@@ -71,20 +72,42 @@ internal static class Bridge {
         Check(GetUserObjectInformation(d,2,s,512,out length),"GetUserObjectInformation");
         return s.ToString();
     }
-    static void AtomicWrite(string name,byte[] bytes) {
+    // Replace a file in one step. A reader may hold the previous file open for a moment:
+    // retry briefly, then give up for this round and keep the previous file untouched.
+    static bool AtomicWrite(string name,byte[] bytes) {
         string dest=Path.Combine(Data,name), temp=dest+".tmp";
         File.WriteAllBytes(temp,bytes);
-        Check(MoveFileEx(temp,dest,0x1 | 0x8),"MoveFileEx");
+        for(int attempt=0; attempt<5; attempt++) {
+            if(MoveFileEx(temp,dest,0x1)) return true; // MOVEFILE_REPLACE_EXISTING
+            int error=Marshal.GetLastWin32Error();
+            if(error!=5 && error!=32) throw new Win32Exception(error,"MoveFileEx"); // not a sharing conflict
+            Thread.Sleep(20);
+        }
+        return false;
     }
+    // status.txt: broker state. native-status.txt: worker state, read by the Screen remote and by the broker.
     static void Status(string text) { WriteStatus("status.txt",text); }
     static void WriteStatus(string name,string text) {
         long ms=(long)(DateTime.UtcNow-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds;
         AtomicWrite(name,Encoding.UTF8.GetBytes(ms+" "+text));
     }
     static void ClearFrame() {
-        foreach(string name in new string[]{"frame.png","frame-native.jpg","native-status.txt"}) {
+        foreach(string name in new string[]{"frame-native.jpg","native-status.txt"}) {
             string p=Path.Combine(Data,name); if(File.Exists(p)) File.Delete(p);
         }
+    }
+    // Remove the last image, if any. False when a reader still holds it: the caller tries again later.
+    static bool RemoveImage() {
+        string p=Path.Combine(Data,"frame-native.jpg");
+        try { if(File.Exists(p)) File.Delete(p); return true; }
+        catch(IOException) { return false; }
+        catch(UnauthorizedAccessException) { return false; }
+    }
+    // Name of the desktop that currently receives input ("Default", "Winlogon", ...), without capturing it.
+    static string InputDesktop() {
+        IntPtr input=OpenInputDesktop(0,false,0x81);
+        if(input==IntPtr.Zero) return "unknown";
+        try { return DesktopName(input); } finally { CloseDesktop(input); }
     }
     static void Log(string text) {
         string p=Path.Combine(Data,"broker.log");
@@ -93,11 +116,7 @@ internal static class Bridge {
     }
     // Each frame uses a fresh thread: no preexisting windows or hooks prevent desktop attachment.
     static byte[] Capture(out string description) {
-        byte[] jpeg; string nativeDescription;
-        return Capture(out description,out jpeg,out nativeDescription,true);
-    }
-    static byte[] Capture(out string description,out byte[] jpeg,out string nativeDescription,bool encodeLegacy) {
-        byte[] image=null, nativeImage=null; string desc=null,nativeDesc=null; Exception error=null;
+        byte[] image=null; string desc=null; Exception error=null;
         var thread=new Thread(delegate() {
             IntPtr input=IntPtr.Zero, original=GetThreadDesktop(GetCurrentThreadId()), src=IntPtr.Zero;
             bool attached=false;
@@ -108,8 +127,6 @@ internal static class Bridge {
                 if(before!=target) { Check(SetThreadDesktop(input),"SetThreadDesktop"); attached=true; }
                 int sw=GetSystemMetrics(0), sh=GetSystemMetrics(1);
                 if(sw<=0 || sh<=0 || sw>32768 || sh>32768) throw new Exception("Invalid display dimensions");
-                double ratio=Math.Min(1.0,Math.Min(1280.0/sw,1280.0/sh));
-                int w=Math.Max(1,(int)(sw*ratio)), h=Math.Max(1,(int)(sh*ratio));
                 src=CreateDC("DISPLAY",null,null,IntPtr.Zero);
                 Check(src!=IntPtr.Zero,"CreateDC");
                 IntPtr dst=CreateCompatibleDC(src), bitmap=IntPtr.Zero, old=IntPtr.Zero;
@@ -120,22 +137,18 @@ internal static class Bridge {
                     bool ok=BitBlt(dst,0,0,sw,sh,src,0,0,0x40CC0020);
                     if(!ok) ok=BitBlt(dst,0,0,sw,sh,src,0,0,0x00CC0020);
                     Check(ok,"BitBlt");
-                    using(var full=Image.FromHbitmap(bitmap)) {
-                        using(var stream=new MemoryStream()) { full.Save(stream,ImageFormat.Jpeg); nativeImage=stream.ToArray(); }
-                        if(encodeLegacy) {
-                            using(var scaled=new Bitmap(full,w,h))
-                            using(var stream=new MemoryStream()) { scaled.Save(stream,ImageFormat.Png); image=stream.ToArray(); }
-                        }
-                    }
+                    // GDI+ must not read a bitmap that is still selected into a device context.
+                    SelectObject(dst,old); old=IntPtr.Zero;
+                    using(var full=Image.FromHbitmap(bitmap))
+                    using(var stream=new MemoryStream()) { full.Save(stream,ImageFormat.Jpeg); image=stream.ToArray(); }
                 } finally {
                     if(old!=IntPtr.Zero && old!=new IntPtr(-1)) SelectObject(dst,old);
                     if(bitmap!=IntPtr.Zero) DeleteObject(bitmap);
                     if(dst!=IntPtr.Zero) DeleteDC(dst);
                 }
-                desc=String.Format("OK session={0} console={1} desktop={2} image={3}x{4} bytes={5}",Session,WTSGetActiveConsoleSessionId(),target,w,h,image==null ? 0 : image.Length);
                 Point cursor; bool cursorOk=GetCursorPos(out cursor);
-                nativeDesc=String.Format("OK session={0} console={1} desktop={2} image={3}x{4} bytes={5} cursor={6},{7}",
-                    Session,WTSGetActiveConsoleSessionId(),target,sw,sh,nativeImage.Length,cursorOk ? cursor.X : -1,cursorOk ? cursor.Y : -1);
+                desc=String.Format("OK session={0} console={1} desktop={2} image={3}x{4} bytes={5} cursor={6},{7}",
+                    Session,WTSGetActiveConsoleSessionId(),target,sw,sh,image.Length,cursorOk ? cursor.X : -1,cursorOk ? cursor.Y : -1);
             } catch(Exception e) { error=e; }
             finally {
                 if(src!=IntPtr.Zero) DeleteDC(src);
@@ -146,7 +159,7 @@ internal static class Bridge {
         thread.IsBackground=true; thread.Start();
         if(!thread.Join(15000)) throw new TimeoutException("Capture timeout");
         if(error!=null) throw error;
-        description=desc; jpeg=nativeImage; nativeDescription=nativeDesc; return image;
+        description=desc; return image;
     }
     static void Enable(IntPtr token,string name) {
         var privilege=new Privilege(); privilege.Count=1; privilege.Attributes=2;
@@ -179,39 +192,50 @@ internal static class Bridge {
             if(token!=IntPtr.Zero) CloseHandle(token);
         }
     }
+    static bool ViewerActive() {
+        try {
+            string heartbeat=Path.Combine(Data,"viewer","active.txt");
+            if(!File.Exists(heartbeat)) return false;
+            TimeSpan age=DateTime.UtcNow-File.GetLastWriteTimeUtc(heartbeat);
+            return age>=TimeSpan.Zero && age<TimeSpan.FromSeconds(4);
+        } catch(IOException) { return false; }
+    }
+    // The screen is captured only while a Screen remote signals that it is watching (viewer\active.txt).
+    // Otherwise no image is produced or kept: the status line only says which desktop has the input,
+    // so that the remote knows when to ask for images (sign-in screen, or stock capture failure).
     static void Worker() {
         if(!IsSystem || Session==0 || Session!=WTSGetActiveConsoleSessionId()) throw new Exception("Worker requires SYSTEM in physical console session");
-        DateTime lastLegacy=DateTime.MinValue;
-        string lastSignature=null;
+        SetProcessDPIAware(); // sizes and cursor in physical pixels, like the DISPLAY device context
+        string lastSignature=null, lastIdle=null;
+        DateTime lastIdleWrite=DateTime.MinValue;
         while(Session==WTSGetActiveConsoleSessionId()) {
             DateTime started=DateTime.UtcNow;
-            bool viewer=false;
             try {
-                string heartbeat=Path.Combine(Data,"viewer","active.txt");
-                if(File.Exists(heartbeat)) {
-                    TimeSpan age=DateTime.UtcNow-File.GetLastWriteTimeUtc(heartbeat);
-                    viewer=age>=TimeSpan.Zero && age<TimeSpan.FromSeconds(4);
+                if(ViewerActive()) {
+                    string description;
+                    byte[] jpeg=Capture(out description);
+                    if(Session!=WTSGetActiveConsoleSessionId()) break;
+                    string signature;
+                    using(var hash=SHA256.Create()) { signature=BitConverter.ToString(hash.ComputeHash(jpeg)).Replace("-",""); }
+                    bool current=signature==lastSignature && File.Exists(Path.Combine(Data,"frame-native.jpg"));
+                    if(!current && AtomicWrite("frame-native.jpg",jpeg)) { lastSignature=signature; current=true; }
+                    // The status always describes the image that is on disk; a skipped round keeps the previous pair.
+                    if(current) WriteStatus("native-status.txt",description+" key="+signature);
+                    lastIdle=null;
+                } else {
+                    if(RemoveImage()) lastSignature=null;
+                    string idle=String.Format("IDLE session={0} console={1} desktop={2}",Session,WTSGetActiveConsoleSessionId(),InputDesktop());
+                    if(idle!=lastIdle || DateTime.UtcNow-lastIdleWrite>=TimeSpan.FromSeconds(2)) {
+                        WriteStatus("native-status.txt",idle); lastIdle=idle; lastIdleWrite=DateTime.UtcNow;
+                    }
                 }
-            } catch(IOException) { }
-            try {
-                bool legacy=DateTime.UtcNow-lastLegacy>=TimeSpan.FromSeconds(2);
-                string description,nativeDescription; byte[] jpeg;
-                byte[] png=Capture(out description,out jpeg,out nativeDescription,legacy);
-                if(Session!=WTSGetActiveConsoleSessionId()) break;
-                string signature;
-                using(var hash=SHA256.Create()) { signature=BitConverter.ToString(hash.ComputeHash(jpeg)).Replace("-",""); }
-                if(signature!=lastSignature || !File.Exists(Path.Combine(Data,"frame-native.jpg"))) {
-                    AtomicWrite("frame-native.jpg",jpeg); lastSignature=signature;
-                }
-                WriteStatus("native-status.txt",nativeDescription+" key="+signature);
-                if(legacy) { AtomicWrite("frame.png",png); Status(description); lastLegacy=DateTime.UtcNow; }
             } catch(Exception e) {
-                ClearFrame(); Status("ERROR capture "+e.Message);
-                lastSignature=null;
+                lastSignature=null; lastIdle=null;
+                RemoveImage();
+                try { WriteStatus("native-status.txt","ERROR capture "+e.Message); } catch(Exception) { } // reported next round
                 if(e is TimeoutException) return;
             }
-            int interval=viewer ? 250 : 1000;
-            int remaining=interval-(int)(DateTime.UtcNow-started).TotalMilliseconds;
+            int remaining=250-(int)(DateTime.UtcNow-started).TotalMilliseconds;
             if(remaining>0) Thread.Sleep(remaining);
         }
         ClearFrame();
@@ -224,7 +248,7 @@ internal static class Bridge {
             ClearFrame(); Status("WAITING console worker"); Log("Broker started");
             while(true) {
                 uint console=WTSGetActiveConsoleSessionId();
-                string status=Path.Combine(Data,"status.txt");
+                string status=Path.Combine(Data,"native-status.txt");
                 bool stale=worker!=IntPtr.Zero && DateTime.UtcNow-launched>TimeSpan.FromSeconds(45) &&
                     (!File.Exists(status) || DateTime.UtcNow-File.GetLastWriteTimeUtc(status)>TimeSpan.FromSeconds(30));
                 bool ended=worker!=IntPtr.Zero && WaitForSingleObject(worker,0)!=258;
@@ -261,10 +285,9 @@ internal static class Bridge {
             Check(SetPixel(dst,0,0,0x000000FF)!=0xFFFFFFFF,"SetPixel");
             Check(BitBlt(dst,1,1,1,1,dst,0,0,0x00CC0020),"Synthetic BitBlt");
             if(GetPixel(dst,1,1)!=0x000000FF) throw new Exception("Synthetic pixel mismatch");
-            using(var b=Image.FromHbitmap(bitmap))
-            using(var s=new MemoryStream()) {
-                b.Save(s,ImageFormat.Png); s.Position=0;
-                using(var decoded=new Bitmap(s)) if(decoded.GetPixel(1,1).ToArgb()!=Color.Red.ToArgb()) throw new Exception("PNG roundtrip mismatch");
+            SelectObject(dst,old); old=IntPtr.Zero;
+            using(var b=Image.FromHbitmap(bitmap)) {
+                if(b.GetPixel(1,1).ToArgb()!=Color.Red.ToArgb()) throw new Exception("Bitmap conversion mismatch");
                 using(var jpg=new MemoryStream()) {
                     b.Save(jpg,ImageFormat.Jpeg); jpg.Position=0;
                     using(var decoded=new Bitmap(jpg)) if(decoded.Width!=16 || decoded.Height!=16) throw new Exception("JPEG roundtrip mismatch");
@@ -276,13 +299,13 @@ internal static class Bridge {
             if(dst!=IntPtr.Zero) DeleteDC(dst);
             if(src!=IntPtr.Zero) DeleteDC(src);
         }
-        Console.WriteLine("SELFTEST OK: native memory copy, x64 structures, PNG and JPEG roundtrips; no screen image saved");
+        Console.WriteLine("SELFTEST OK: native memory copy, x64 structures, bitmap conversion and JPEG roundtrip; no screen image saved");
     }
     static int Main(string[] args) {
         try {
             string mode=args.Length==1 ? args[0] : "";
             if(mode=="--self-test") SelfTest();
-            else if(mode=="--probe") { string desc; Capture(out desc); Console.WriteLine(desc+" saved=false physical="+(Session==WTSGetActiveConsoleSessionId())); }
+            else if(mode=="--probe") { SetProcessDPIAware(); string desc; Capture(out desc); Console.WriteLine(desc+" saved=false physical="+(Session==WTSGetActiveConsoleSessionId())); }
             else if(mode=="--broker") Broker();
             else if(mode=="--worker") Worker();
             else { Console.WriteLine("Modes: --self-test, --probe (no image saved), --broker (SYSTEM/session 0), --worker (SYSTEM/console)"); return 2; }
