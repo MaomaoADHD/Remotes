@@ -48,6 +48,7 @@ function New-PrivateDirectory([string]$Path, [string]$Sid, [bool]$SignalDirector
         throw 'Directory was not created with the expected owner and permissions.'
     }
 }
+# Call it as @(Get-BridgeTask): in Windows PowerShell 5.1 a single task has no Count.
 function Get-BridgeTask {
     # An elevated enumeration must succeed; absence must not mask access errors.
     @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -eq $taskName -and $_.TaskPath -eq '\' })
@@ -76,7 +77,7 @@ function Remove-OwnedProductDirectory([string]$Path) {
 if ($Action -eq 'Uninstall') {
     # Check every destructive target before restoring or stopping anything.
     foreach ($path in @($code,$data)) { Assert-OwnedTree $path }
-    $task = Get-BridgeTask
+    $task = @(Get-BridgeTask)
     if ($task.Count -gt 1) { throw 'Ambiguous task ownership.' }
     if ($task.Count) { Assert-BridgeTask $task[0] }
     Restore-ScreenAdapter $target $data
@@ -94,7 +95,7 @@ if ($Action -eq 'Uninstall') {
 }
 if (-not $EnableSecureDesktopCapture) { throw 'Read README.txt and explicitly pass -EnableSecureDesktopCapture to opt in.' }
 $null = [Security.Principal.SecurityIdentifier]::new($ReaderSid)
-if ((Test-Path -LiteralPath $code) -or (Test-Path -LiteralPath $data) -or (Get-BridgeTask).Count) {
+if ((Test-Path -LiteralPath $code) -or (Test-Path -LiteralPath $data) -or @(Get-BridgeTask).Count) {
     throw 'Existing companion/task detected. This example does not upgrade or overwrite it.'
 }
 if ((Get-FileHash -LiteralPath $target).Hash -ne $StockScreenSHA256) { throw 'Unsupported or modified stock Screen adapter.' }
@@ -128,7 +129,7 @@ try {
     # Never discard the original backup if the adapter cannot safely be restored.
     if (Test-Path -LiteralPath (Join-Path $data 'adapter-state.json')) { Restore-ScreenAdapter $target $data }
     if ($registered) {
-        $task = Get-BridgeTask
+        $task = @(Get-BridgeTask)
         if ($task.Count -ne 1) { throw 'Rollback task state unexpected; inspect installation manually.' }
         Assert-BridgeTask $task[0]
         Stop-ScheduledTask -TaskName $taskName

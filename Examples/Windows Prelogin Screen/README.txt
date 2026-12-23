@@ -1,181 +1,112 @@
-WINDOWS SCREEN BEFORE FIRST SIGN-IN - OPT-IN PROTOTYPE
+SIGN IN TO WINDOWS WITH UNIFIED REMOTE - OPT-IN EXAMPLE
 
-Status: draft integration example, related to unifiedremote/Remotes#197.
-No change to Main/Screen is applied just by checking out this repository.
-Developed with AI assistance; see VALIDATION.txt for observed results and gaps.
+For a Windows PC with no keyboard nearby: after a restart, open Screen in the
+app, see the Windows sign-in screen, type the password. Related to #197.
+Checking out this repository changes nothing; each part has its own installer.
+Developed with AI assistance. What was tested is in VALIDATION.txt.
 
-USE CASE
+WHAT IS MISSING IN A STOCK INSTALLATION
 
-A Windows PC is elsewhere or has no local keyboard nearby. After a restart,
-Unified Remote input can work while Screen remains on "Loading screen...".
-This example supplies the physical console sign-in image before the first user
-sign-in, so the owner can use existing Unified Remote input to sign in.
-No automatic Windows sign-in or initial RDP connection is needed.
-It does not cover BIOS, powered-off PCs or BitLocker before Windows starts.
+1. The server starts with the user's session, so nothing answers before sign-in.
+2. Screen cannot show the sign-in screen: it stays on "Loading screen...".
+3. Screen freezes after a while (#71): the server process of the session leaks
+   one GDI object per image, and Windows allows 10,000 per process. At four
+   images per second that is about 40 minutes of open Screen.
 
-The existing native Screen UI, mouse overlay and keyboard remain in use.
-Normal desktop requests prefer the stock capture engine. Winlogon requests use
-the companion's JPEG. A native capture failure can also use a fresh companion
-image as fallback. The companion covers the primary display only.
-
-The tester's practical workflow is to unlock Windows, close the iPhone app,
-reopen it and open Screen again to regain the normal fast experience.
-Return to native capture is intentional. Restarting the app is not intended to
-be required; seamless transition needs device testing and further work.
+Part A (installer.ps1) solves 1 and works around 3. Part B (Setup.ps1) solves 2
+and needs part A.
 
 FILES
 
-Bridge.cs                 Native Windows companion source, no external libraries.
-Screen.remote.lua.in      Tested Screen adapter template, includes hidden probes.
-Build.ps1                 Compile x64 .NET Framework and run the synthetic test.
-AdapterFiles.ps1          Guarded adapter backup, patching and exact restoration.
-Setup.ps1                 Explicit administrator install/uninstall example.
-Test.ps1                  Compile and exercise file/privilege guards in fixtures.
-Test-Adapter.lua          Synthetic Lua routing tests, using mocked server APIs.
-VALIDATION.txt            Reported device tests and separately observed tests.
+Part A - the server before sign-in, and the watchdog
+  installer.ps1                            Install, -Uninstall, -Status.
+  UnifiedRemote-GdiWatchdog.ps1            The watchdog.
+  UnifiedRemote-GdiWatchdog-launcher.vbs   Runs it without a console window.
+Part B - the image of the sign-in screen
+  Setup.ps1                 Install and uninstall.
+  Bridge.cs                 SYSTEM helper, no external libraries.
+  Screen.remote.lua.in      The stock Screen script plus the helper's images.
+  AdapterFiles.ps1          Backup, patching and exact restoration of Screen.
+  Build.ps1, Test.ps1, Test-Adapter.lua   Build and tests; change nothing installed.
 
-The C# and Lua were changed after the reported working local installation
-(capture on demand only, single JPEG/status pair, see VALIDATION.txt); the
-changed runtime has not been tested on a device yet. Setup/rollback packaging
-is new; its limitations are separate.
-No binaries, screen images, machine logs, credentials or exported tasks are
-included. The stock Main/Screen metadata and layout are not replaced.
+REQUIREMENTS
 
-REQUIREMENTS AND BUILD
+Windows x64, Unified Remote Server 3.13.0.2501, 64-bit Windows PowerShell 5.1,
+.NET Framework v4 compiler (csc.exe, included in Windows). The user of Unified
+Remote must be an administrator of the PC: installer.ps1 refuses to run from
+another account.
 
-Windows x64; Unified Remote Server 3.13.0.2501 using the stock Screen adapter;
-64-bit PowerShell 5.1 or 7; Windows .NET Framework v4 x64 compiler (csc.exe).
-The installer pins the known stock remote.lua SHA-256 and refuses other versions
-or local edits. It does not update an existing companion installation.
-Build/test commands can be run as the normal user from this example directory:
+BEFORE INSTALLING
 
-    .\Build.ps1
-    .\Test.ps1
-    .\Test.ps1 -LuaCommand lua
+With part A the server answers from boot, as SYSTEM, to anyone allowed to
+connect. Set up its authentication and firewall scope first. Part B can also
+show UAC prompts. Keep another way to reach the PC while you try this.
 
-Build.ps1 uses a fresh .build directory; use -OutputDirectory to choose another
-fresh location for subsequent builds. Nothing in that directory is committed.
-The optional Lua test command must accept script and template path arguments.
-Lua 5.1+ is sufficient; it is not installed or downloaded by these scripts.
-Omitting -LuaCommand explicitly skips routing tests rather than claiming a pass.
-The synthetic GDI test needs an available Windows display context; it copies a
-generated pixel in memory and encodes a JPEG, without saving a screenshot.
+INSTALL
 
-INSTALLATION - REVIEW FIRST, NOT A PRODUCTION-READY INSTALLER
+Elevated PowerShell, signed in at the console as the user of Unified Remote:
 
-Do not run this installer over an existing working prototype. It deliberately
-refuses existing product directories or a task with the same name. Preserve the
-original deployment's rollback procedure instead of forcing an upgrade.
-
-Use a reviewed checkout and an elevated 64-bit PowerShell window. First establish
-secure, authorized Unified Remote access using the existing product settings.
-Do not expose a secure-desktop capture through unauthenticated/untrusted access.
-Select the SID of the account running the Unified Remote user-side reader.
-By default, the script selects the account running the installer; when elevating
-as a different administrator, explicitly pass the reader account SID instead.
-
+    .\installer.ps1
+    .\installer.ps1 -Status
     .\Setup.ps1 -Action Install -EnableSecureDesktopCapture
 
-Optional override: -ReaderSid <SID-of-the-intended-reader-account>.
-The installer does not change Unified Remote authentication or firewall settings.
-It does not lock, disconnect, reboot the PC or restart the Unified Remote service.
-Close/reopen Screen to reload its state. If the server has retained its old Lua
-script, use its existing remote-reload mechanism at a convenient time.
+Setup.ps1 only accepts the known stock Screen script
+(SHA-256) and refuses an existing installation. Reopen Screen, lock and unlock,
+then try a real restart.
 
-The installer compiles into the protected program directory, backs up the stock
-adapter, renders its data path, and registers/starts a SYSTEM startup task:
+UNINSTALL
 
-    ProgramFiles/UnifiedRemotePreloginBridge/Bridge.exe --broker
-    Task name: Unified Remote Prelogin Bridge
-    Account: LocalSystem; startup trigger; highest run level; IgnoreNew
-    No execution time limit; restart up to three times, one minute apart
+    .\Setup.ps1 -Action Uninstall     restores the stock Screen script exactly
+    .\installer.ps1 -Uninstall        the server starts with the session again
 
-Code and data directories are created with their final permissions in one
-step: SYSTEM/Administrators full control and the selected reader read/execute
-only. The reader can modify the viewer subdirectory
-solely to signal activity. That file's content is never executed or interpreted
-as a path. Ownership markers and adapter fingerprints are retained for rollback.
+PART A - HOW IT WORKS
 
-VERIFY WITHOUT REBOOTING
+- The server's own Windows service (/registerService) answers from boot. The
+  server process of the user's session becomes its agent; Screen on the desktop
+  needs it.
+- A loopback relay, [::1]:9595 to 127.0.0.1:9595: the agent looks for the
+  service on "localhost", which Windows resolves to IPv6 first, while the
+  service listens on IPv4 only.
+- The watchdog runs in the user's session, from logon. One script, two jobs:
+  * Keep the agent there. It starts the agent at logon and links it again when
+    the service drops it, which happens when a phone connected before sign-in
+    disconnects. It checks every 10 s for 3 minutes, then every 30 s.
+  * Avoid the freeze. It restarts the agent at 9,000 GDI objects, or from 3,000
+    when the count has not moved for 5 minutes, which normally means that Screen
+    is not in use. A restart takes a few seconds.
+    This works around the leak; the fix belongs in the server.
+- IMPORTANT: Unified Remote's own automatic start must stay off. Otherwise it
+  and the watchdog compete to start the agent, and you get two agents.
+  installer.ps1 turns the "auto-start" setting off and removes the Windows
+  startup entry. Do not turn it on again in the server settings: the program
+  would write the entry again at its next launch. -Uninstall turns it back on.
+- If you quit the server process of your session, the watchdog starts it again
+  within 30 s. To stop it, disable the task "Unified Remote GDI Watchdog".
 
-Inspect the startup task and broker/worker processes in an elevated session.
-The broker should be in session 0 and the worker in the active physical console
-session. ProgramData/UnifiedRemotePreloginBridge/native-status.txt should be
-recent. While no Screen remote needs the companion it contains IDLE plus the
-input desktop name, and no image file exists. While one does (sign-in screen,
-or stock capture failure) it contains OK plus desktop, dimensions, timestamp and
-JPEG digest.
-Open the existing Screen remote and test its native keyboard/mouse UI.
-Then, when safe, test locking/unlocking and a real restart before first sign-in.
-Keep another recovery path available during experiments; do not interrupt work
-or a transfer merely to complete these manual tests. Never publish captured data.
-
-ROLLBACK
-
-    .\Setup.ps1 -Action Uninstall
-
-Run elevated. The script checks markers, links, task action and fingerprints,
-restores the original Screen bytes, stops/removes its own task, waits for its
-processes to exit and removes only its fixed product directories. Later edits
-to Screen or unexpected links cause a refusal rather than being overwritten.
-Other Unified Remote components and local watchdogs are not removed.
-If an unexpected edit or failed restore blocks cleanup, keep the backup and
-investigate; do not bypass the checks or remove directories by guessing paths.
-
-ARCHITECTURE
+PART B - HOW IT WORKS
 
 SYSTEM broker in session 0
-  -> WTSGetActiveConsoleSessionId
-  -> duplicate broker's own SYSTEM token, set its console session ID
-  -> CreateProcessAsUser, winsta0\default, suspended worker
-  -> assign KILL_ON_JOB_CLOSE job, resume, supervise session/health
-  -> fresh capture thread: OpenInputDesktop, SetThreadDesktop
-  -> GDI DISPLAY DC, BitBlt, one JPEG and one status file
-  -> protected frame/descriptor files -> Screen Lua -> native client protocol
+  -> starts a worker in the console session with its own SYSTEM token
+  -> the worker opens the input desktop and copies it with GDI
+  -> one JPEG and one status file in a protected folder
+  -> the Screen script shows that image on the sign-in screen
 
-There is no Winlogon injection/token theft, SwitchDesktop call, extra driver,
-added network listener, keyboard logger or credential storage in the companion.
-This uses GDI, not Desktop Duplication or Windows Graphics Capture.
-The broker restarts a worker whose status file stops being refreshed.
-
-The worker captures only while the activity file is recent (written by the
-Screen remote when Windows is on the sign-in screen or when the stock capture
-fails), targeting four captures/second. Otherwise it captures nothing, removes
-the last image and only reports which desktop has the input, four times per
-second. The first image therefore arrives a moment after the first request.
-This is not a promise of four displayed frames/second or of native-like latency.
-The worker declares itself DPI aware so that sizes are physical pixels. A JPEG
-that cannot be replaced because a reader holds it is retried, then skipped for
-that round; the previous image and status stay in place. Lua validates metadata
-age within five seconds, dimensions, digest shape and image existence. It accepts
-seconds or milliseconds timestamps. A route change requests a full native frame.
-Freshness rejection does not guarantee immediate removal of an old client image.
+- It captures only while Screen asks for it, about four images per second.
+  Otherwise it reports IDLE and removes the last image.
+- On the desktop, Screen uses its stock capture. The helper's image is a
+  fallback if that capture fails.
+- It opens no network port, injects nothing into Winlogon, logs no keys and
+  stores no credentials.
+- The startup task is "Unified Remote Prelogin Bridge". Only SYSTEM,
+  administrators and the chosen reader can read its files.
 
 SECURITY AND REMAINING INTEGRATION WORK
 
-SYSTEM capture intentionally reaches across the ordinary user's desktop boundary.
-Following the input desktop may expose secure UAC prompts as well as sign-in.
-Remote authorization must therefore be reviewed as part of the feature, not
-inferred from a successful capture. This example relies on existing Unified
-Remote authorization and has no independent client authorization policy.
-
-Images are plaintext files protected by ACLs. There is no intentional history
-and no image is kept while no viewer is signalling, but the latest frame may
-remain after a crash/forced termination. It can contain
-sensitive visible information even though keystrokes are not logged.
-Image and descriptor are replaced separately, not as one transaction; the Lua
-reader checks digest shape but does not verify the JPEG bytes against that digest.
-Resolution/session races, stale images on the client, privileged error handling,
-resource limits and longer-run stability need review before general distribution.
-The native producer permits larger dimensions than the Lua pixel cap; this is
-a known resource-limit review item, not an assurance against large allocations.
-
-Primary display only before sign-in. RDP, disconnected/fast-switched sessions,
-multi-user access, HDR/DPI, multiple GPUs and all Windows builds are not certified.
-A local watchdog workaround used during development is machine-specific and is
-not included here. Broader compatibility, automatic recovery and a clean-VM
-installation/uninstallation test remain required for a release-ready package.
-
-Do not assume the public Lua repository is the final home for the native helper.
-This opt-in example preserves the working source for review and reuse while the
-maintainers decide whether to implement the behavior in the native Windows engine.
+- The helper crosses the normal desktop boundary, and it relies on Unified
+  Remote's own authorization. This needs a security review.
+- The image is a plain file protected by its permissions. After a crash the
+  last one can remain.
+- The image and its description are replaced one after the other; the Screen
+  script checks age, size and format, not the image's digest.
+- Primary display only, up to 16 million pixels (4K and 5K, not 8K). RDP, fast user switching, several GPUs and HDR were not
+  tested.

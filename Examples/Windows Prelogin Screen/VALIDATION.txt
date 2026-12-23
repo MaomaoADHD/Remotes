@@ -1,97 +1,51 @@
-VALIDATION - 2026-12-18, runtime changed and retested on 2026-12-19
+VALIDATION - 2026-12-23
 
-RUNTIME CHANGED ON 2026-12-19 (commit 21f226d)
-- Worker: captures only while a Screen remote signals activity; otherwise writes
-  an IDLE status line with the input desktop name and keeps no image.
-- Single JPEG and status file; the legacy PNG/status pair is gone and the broker
-  watches the worker's status file instead.
-- Bitmap deselected from its device context before GDI+ reads it.
-- JPEG replacement is retried, then skipped, instead of erasing the image.
-- Worker declares itself DPI aware.
-- Lua adapter: understands the IDLE status; on the sign-in screen it signals
-  activity and waits for the first image instead of calling the stock capture.
-- Setup.ps1: directories are created with their final permissions in one step.
+Devices: A, a handheld (3840x2160 display); B, a desktop PC (1920x1080).
+Both: Windows 11 26H2, Unified Remote Server 3.13.0.2501, iPhone app, and the
+same files as in this directory (Bridge.exe is compiled on each device).
 
-Checked without installing (2026-12-19, Windows 11 build 26300, Windows
-PowerShell 5.1, files in a temporary directory):
-- Build.ps1: x64 compilation and synthetic self-test pass.
-- Test.ps1: whole fixture suite passes (its junction cleanup now also works
-  under Windows PowerShell 5.1); 16 Lua routing tests pass (Lupa runner).
-- --probe in the signed-in console session reports the physical size of a
-  scaled 3840x2160 display; no image saved.
-- New-PrivateDirectory (Setup.ps1): owner Administrators, inheritance blocked,
-  only SYSTEM/Administrators/reader entries, existing directory refused.
+THE WHOLE USE CASE, ON BOTH DEVICES
+- Real restart, nobody signed in: Screen shows the sign-in screen, the password
+  is typed in the app, Windows opens.
+- The desktop image follows without closing the app.
+- The agent is linked to the service 13 s (A) and 10 s (B) after the desktop
+  appears. One agent.
+- These restarts were done with the files of this directory installed. The
+  Windows startup entry stayed absent.
 
-Checked on two installed devices (2026-12-19, Windows 11 26H2 build 26300.10251,
-Unified Remote Server 3.13.0.2501, Setup.ps1 -Action Install
--EnableSecureDesktopCapture -ReaderSid <signed-in user>). The client was a
-script speaking the server's web-client protocol (port 9510: connect, handshake,
-load Unified.Screen, run "update", read the events); it reports control ids,
-sizes and image types and saves no image.
-Device A - handheld, 3840x2160 display scaled, user signed in (no sign-in screen
-available on that device):
-- Setup.ps1 as a whole: self-test, task created and running, broker in session
-  0 and worker in the console session as SYSTEM, status IDLE desktop=Default.
-- Screen remote after the adapter is installed and the server restarted: "update"
-  still returns the stock capture (control "back" 3840x2160, JPEG). The normal
-  path is unchanged.
-- Activity signal written by hand for 16 s: status OK with a 3840x2160 JPEG;
-  8 s after the signal stops: status IDLE and the image file is gone.
-Device B - desktop PC, 1920x1080, restarted, nobody signed in (real sign-in
-screen, input desktop Winlogon, no user-session server process):
-- An earlier prototype of this example was removed first and the stock
-  remote.lua restored (hash equal to the original), then Setup.ps1 installed.
-- Idle before any client: status IDLE desktop=Winlogon, no image file.
-- 300 "update" requests in 31 s: 298 answers carry control "back" 0,0,1920,1080
-  with a JPEG of about 130 kB and a "cursor" control; the first 2 answers are
-  empty ("back" 0,0,0,0) while the worker wakes up. Status during the load:
-  OK desktop=Winlogon image=1920x1080.
-- 10 s after the last request: status IDLE, image file removed.
-- Requests more than 8 s apart each get an empty first answer, as designed: a
-  real client polls continuously.
-Not checked with this version: a phone client (the checks above use the web
-protocol), the transition sign-in screen -> desktop while a client is connected,
-input gestures on the sign-in screen, uninstall on device B, multi-monitor.
-Everything under "User-reported" describes the previous source version
-(commit 5861c4e).
+PART A, ON BOTH DEVICES
+- installer.ps1 -Uninstall: service, relay, task and files gone, Windows startup
+  entry back. Then installer.ps1: agent linked again, 9 s (A) and 7 s (B) for
+  the whole installation. The startup entry does not come back. This cycle was
+  run before the watchdog moved from C:\Tools to Program Files; since then, only
+  the installation was run again.
+- Agent link broken on purpose during the first three minutes: back in 10 to 22 s.
+- GDI limit: in daily use on B, the watchdog restarted an idle agent at 6388,
+  3118 and 3624 objects.
+- The watchdog script can only be changed by administrators.
+- The leak itself: 607 objects, then 708, 909 and 1010 after 100, 200 and 100
+  more images.
 
-User-reported, not an automated human approval:
-- Windows 11 26H2 build 26300.10251, Unified Remote Server 3.13.0.2501, iPhone.
-- Normal desktop, locked desktop and actual restart before first sign-in work.
-- Pre-logon capture is slower but useful.
-- Unlock, close/reopen the iPhone app, reopen Screen: normal fast capture returns.
-- Exact iPhone app version, measured frame rate and latency were not recorded.
+PART B
+- No leak in the helper: 310 captures in one process leave its GDI objects at 3
+  (A and B).
+  Over 85 s of capture on A, its memory returns to 27-30 MB after each image and
+  its handles stay between 260 and 278. Idle, it uses 0.06 % of one core on A.
+- If a reader holds the image open while the worker is restarted, the helper
+  keeps running and the image is removed afterwards (A and B).
+- Setup.ps1 on A and B: uninstall, then install. The uninstall removes the task
+  and restores the stock Screen script.
+- B, sign-in screen, no user signed in: 300 requests in 31 s, 298 images of
+  1920x1080 (about 130 kB). The first two answers are empty while the helper
+  wakes up. 10 s after the last request: IDLE, image removed.
+- A, desktop: Screen keeps its stock capture (3840x2160).
+- Test.ps1 passes: build, refusal of non-SYSTEM callers, installation and exact
+  restoration of the Screen script in a temporary folder, refusal of modified
+  files and unexpected links.
+- Test-Adapter.lua: 16 routing tests pass with simulated server functions
+  (2026-12-19; the tested files have not changed since).
 
-Observed package checks:
-- C# x64 compilation using Windows .NET Framework compiler.
-- Synthetic GDI copy, x64 structures, bitmap conversion, JPEG memory roundtrip.
-- Non-SYSTEM --broker and --worker calls reject their execution context.
-- PowerShell package scripts parse; fixture install expands the data path.
-- Reinstall, changed stock script, later edits and corrupt backups are refused.
-- Original Screen bytes are restored exactly; repeated restore is harmless.
-- Ownership marker accepted; internal/ancestor junctions rejected.
-- Sixteen synthetic Lua routing tests pass (Lupa runner):
-  normal native path, secure JPEG/cursor, unchanged/changed frames, unlock route,
-  refocus, timestamp units, stale/future/malformed/oversized/missing metadata or
-  image, native failure fallback, idle helper on both desktops, idle helper with
-  native failure, stale idle status, missing native monitor enumeration.
-  These mock libs.*; they do not prove end-to-end client or Windows behavior.
-
-Earlier on-device protocol checks decoded native and SYSTEM 1920x1080 images.
-The latest local HTTP probe was incomplete (connection reset/no action response).
-Direct current JPEG output was independently decoded as 1920x1080 with fresh
-metadata. This does not turn the incomplete HTTP probe into a passed test.
-The non-elevated caller could not inspect the privileged task; the historical
-task export and running broker/worker processes are separate evidence.
-
-Not tested/claimed by this package suite:
-- New Setup.ps1 elevation, ACL/task creation and full uninstall in a clean VM.
-  The shared adapter install/rollback operations are tested with temporary files;
-  these tests do not create a real task or change the installed program.
-- Automatic cold-boot/secure-desktop interaction, seamless iPhone transition,
-  every native input gesture, multi-monitor pre-login, broad RDP/Windows/GPU
-  coverage, measured performance, race/fault injection, security audit or CI pass.
-
-The working deployment was not reinstalled, locked, rebooted or disconnected to
-test packaging. A release must retest any changed runtime; the reported cold-boot
-success belongs to the source version preserved here, not to an arbitrary update.
+NOT TESTED
+- Installation on a clean machine; several monitors; RDP; other Windows or
+  server versions; Android.
+- Every input gesture on the sign-in screen.

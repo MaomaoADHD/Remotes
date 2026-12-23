@@ -66,7 +66,9 @@ internal static class Bridge {
 
     static void Check(bool ok,string api) { if(!ok) throw new Win32Exception(Marshal.GetLastWin32Error(),api); }
     static bool IsSystem { get { return WindowsIdentity.GetCurrent().IsSystem; } }
-    static uint Session { get { return (uint)Process.GetCurrentProcess().SessionId; } }
+    // Never changes for a process. Read once: each read lists every process of the system.
+    static readonly uint Session=CurrentSession();
+    static uint CurrentSession() { using(var self=Process.GetCurrentProcess()) return (uint)self.SessionId; }
     static string DesktopName(IntPtr d) {
         uint length; var s=new StringBuilder(256);
         Check(GetUserObjectInformation(d,2,s,512,out length),"GetUserObjectInformation");
@@ -91,17 +93,18 @@ internal static class Bridge {
         long ms=(long)(DateTime.UtcNow-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds;
         AtomicWrite(name,Encoding.UTF8.GetBytes(ms+" "+text));
     }
-    static void ClearFrame() {
-        foreach(string name in new string[]{"frame-native.jpg","native-status.txt"}) {
-            string p=Path.Combine(Data,name); if(File.Exists(p)) File.Delete(p);
-        }
-    }
-    // Remove the last image, if any. False when a reader still holds it: the caller tries again later.
-    static bool RemoveImage() {
-        string p=Path.Combine(Data,"frame-native.jpg");
+    // False when a reader still holds the file: the caller tries again later.
+    static bool Remove(string name) {
+        string p=Path.Combine(Data,name);
         try { if(File.Exists(p)) File.Delete(p); return true; }
         catch(IOException) { return false; }
         catch(UnauthorizedAccessException) { return false; }
+    }
+    static bool RemoveImage() { return Remove("frame-native.jpg"); }
+    // A reader holds a file for a moment only: retry, but never stop the helper for it.
+    static void ClearFrame() {
+        foreach(string name in new string[]{"frame-native.jpg","native-status.txt"})
+            for(int attempt=0; attempt<10 && !Remove(name); attempt++) Thread.Sleep(50);
     }
     // Name of the desktop that currently receives input ("Default", "Winlogon", ...), without capturing it.
     static string InputDesktop() {
